@@ -12,6 +12,15 @@
   - B „Pull" (Akku, Tiefschlaf): TRMNL-Firmware `LitoMore/trmnl-firmware`, Env `zectrix_note4c`, holt PNG per HTTP.
 - Flashen einmalig per USB: Browser-Updater (Chrome/Edge) oder esptool; vorher 16-MB-Flash sichern.
 
+## Recherche Sprache/HA (01.12.2026)
+- Nichts Fertiges für „Vierfarb-Kalender aus HA + Push-to-Talk → Termin/To-do".
+- Offizielle Local-Push-API, Plugins und Cloud-API (To-dos, Anzeige): **nur NOTE4 mit Kauf-Firmware, nicht NOTE4C**. Keine offizielle HA-Integration.
+- ESPHome 2026.11: kein SSD2683; vorhanden es8311, i2s_audio, voice_assistant, pcf8563.
+- Sprachprojekte (Hearth, xiaozhi-zectrix, Studio …) nur NOTE4. NOTE4C mit PTT: Paperwake (MIT, PTT „nie auf Hardware validiert"). Thin-Client-Muster: Zaino (Server rendert, Gerät holt per ETag).
+- Audio: I2S MCLK14 BCLK15 WS38 DIN16 DOUT45, Amp 46, Audio-Power 42, I2C SDA47/SCL48, 16 kHz.
+- Claude hat kein STT → Whisper o.ä. nötig.
+- Plan-Favorit: eigene Firmware (Basis LazyYoun/Paperwake) + Poller-Endpunkte (Frame, `/utterance` → STT → Claude-Tools → HA). Alternative: ESPHome-Voice + HA Assist + eigene SSD2683-Komponente.
+
 ## Quellen
 wiki.zectrix.com/en/hardware/note4c/quick-start · …/en/software/Community-OpenSource-Firmware · github.com/LitoMore/trmnl-firmware/blob/zectrix/docs/zectrix.md
 Hinweis: `wiki.zectrix.com` in Cloud-Umgebung „Standard" freigegeben; WebFetch erreicht es trotzdem nicht → `curl` nutzen.
