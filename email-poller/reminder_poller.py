@@ -58,6 +58,15 @@ DEFAULT_CALENDARS = [
 
 SENT_FILE         = "/config/scripts/reminder_sent.json"
 NOTIF_CACHE       = "/config/scripts/notif_config_cache.json"
+# Sicherungen weiterer Sensoren, die HA nur im Arbeitsspeicher hält und bei
+# jedem Neustart verliert (→ _sensor_with_backup).
+ENTITIES_BACKUP_FILE = "/config/scripts/entities_backup.json"
+BIRTHDAY_DONE_FILE   = "/config/scripts/birthday_done_backup.json"
+# Logs, in die HA (shell_command „>> … 2>&1") nur anhängt. Der Poller kürzt sie
+# selbst, sonst wachsen sie unbegrenzt (es waren schon 16 MB).
+LOG_FILES = ["/config/scripts/reminder_poller.log", "/config/scripts/email_poller.log"]
+LOG_MAX_BYTES  = 1_000_000
+LOG_KEEP_BYTES = 200_000
 # Server-seitiger Override der Benachrichtigungs-Geräte. Ist diese Datei
 # vorhanden, nutzt der Poller IMMER diese notify-Dienste — unabhängig vom
 # clobber-anfälligen App-Sensor. Setzen: --set-device, entfernen: --clear-device.
@@ -176,12 +185,66 @@ def parse_dt(value):
     return None
 
 
+def _write_if_changed(path, data):
+    """JSON-Datei nur schreiben, wenn sich der Inhalt geändert hat (schont die
+    SD-Karte — der Poller läuft jede Minute)."""
+    text = json.dumps(data, ensure_ascii=False, sort_keys=True)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except Exception:
+        pass
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception as exc:
+        print(f"  Konnte {path} nicht schreiben: {exc}", file=sys.stderr)
+
+
+def _sensor_with_backup(entity, backup_file, label, valid, state_of, legacy=None):
+    """Liest einen App-Sensor und hält ihn über HA-Neustarts am Leben.
+
+    HA hält per python_script gesetzte Sensoren nur im Arbeitsspeicher. Nach
+    einem Neustart fehlen sie, bis die App sie neu schreibt.
+    - Sensor vorhanden und gültig → Attribute auf Disk sichern, zurückgeben.
+    - Sensor fehlt → Sicherung EINMAL nach HA zurückschreiben (mit dem
+      ursprünglichen ts, damit die App ihn nicht als „neuer" missversteht) und
+      zurückgeben. Ab dem nächsten Lauf ist der Sensor wieder da → keine
+      Meldung pro Minute mehr.
+    legacy: wandelt ein altes Sicherungsformat in das Attribut-Format um."""
+    st = ha_state(entity)
+    if st is not None:
+        attrs = st.get("attributes") or {}
+        if valid(attrs):
+            _write_if_changed(backup_file, attrs)
+        return attrs
+    try:
+        with open(backup_file, encoding="utf-8") as f:
+            saved = json.load(f)
+    except Exception:
+        return None
+    if legacy:
+        saved = legacy(saved)
+    if not isinstance(saved, dict) or not valid(saved):
+        return None
+    try:
+        _ha_set_state(entity, state_of(saved), saved)
+        print(f"  {label}: Sensor nach HA-Neustart aus Sicherung wiederhergestellt.")
+    except Exception as exc:
+        print(f"  {label}: Wiederherstellung fehlgeschlagen: {exc}", file=sys.stderr)
+    return saved
+
+
 def get_calendars():
-    st = ha_state("sensor.familienkalender_entities")
-    if st:
-        ents = (st.get("attributes") or {}).get("entities")
-        if isinstance(ents, list) and ents:
-            return ents
+    attrs = _sensor_with_backup(
+        "sensor.familienkalender_entities", ENTITIES_BACKUP_FILE, "Kalenderliste",
+        valid=lambda a: isinstance(a.get("entities"), list) and bool(a.get("entities")),
+        state_of=lambda a: str(a.get("ts") or len(a["entities"])),
+    )
+    ents = (attrs or {}).get("entities")
+    if isinstance(ents, list) and ents:
+        return ents
     return DEFAULT_CALENDARS
 
 
@@ -198,27 +261,19 @@ def _load_notify_override():
 
 
 def _raw_member_services():
-    st = ha_state("sensor.familienkalender_notif_config")
-    if st:
-        ms = (st.get("attributes") or {}).get("memberServices")
-        if isinstance(ms, dict) and ms:
-            # Persist to local cache so it survives HA restarts.
-            try:
-                with open(NOTIF_CACHE, "w", encoding="utf-8") as f:
-                    json.dump(ms, f)
-            except Exception:
-                pass
-            return ms
-    # Sensor missing (e.g. after HA restart) — fall back to local cache.
-    try:
-        with open(NOTIF_CACHE, encoding="utf-8") as f:
-            ms = json.load(f)
-        if isinstance(ms, dict) and ms:
-            print("  Hinweis: Sensor nicht erreichbar, nutze lokalen Cache.", file=sys.stderr)
-            return ms
-    except Exception:
-        pass
-    return {}
+    # Ältere Poller-Versionen speicherten im Cache nur das memberServices-Dict.
+    def legacy(d):
+        if isinstance(d, dict) and "memberServices" not in d:
+            return {"memberServices": d, "ts": int(datetime.now().timestamp() * 1000)}
+        return d
+    attrs = _sensor_with_backup(
+        "sensor.familienkalender_notif_config", NOTIF_CACHE, "Benachrichtigungs-Zuordnung",
+        valid=lambda a: isinstance(a.get("memberServices"), dict) and bool(a.get("memberServices")),
+        state_of=lambda a: str(len(a["memberServices"])),
+        legacy=legacy,
+    )
+    ms = (attrs or {}).get("memberServices")
+    return ms if isinstance(ms, dict) else {}
 
 
 def get_member_services():
@@ -1014,9 +1069,15 @@ def sync_birthdays():
 
 
 def get_birthday_done():
-    """„Gratuliert ✓"-Häkchen aus der App (Schlüssel `Rohname|YYYY-MM-DD`)."""
-    st = ha_state(BIRTHDAY_DONE_SENSOR)
-    keys = (st.get("attributes") or {}).get("keys") if st else None
+    """„Gratuliert ✓"-Häkchen aus der App (Schlüssel `Rohname|YYYY-MM-DD`).
+    Mit Disk-Sicherung: sonst wären die Häkchen nach einem HA-Neustart weg und
+    um 18:00 käme „Noch nicht gratuliert", obwohl schon abgehakt."""
+    attrs = _sensor_with_backup(
+        BIRTHDAY_DONE_SENSOR, BIRTHDAY_DONE_FILE, "Gratuliert-Häkchen",
+        valid=lambda a: isinstance(a.get("keys"), list),
+        state_of=lambda a: str(len(a["keys"])),
+    )
+    keys = (attrs or {}).get("keys")
     return set(keys) if isinstance(keys, list) else set()
 
 
@@ -1253,7 +1314,38 @@ def self_update(force=False):
         _reload_python_scripts()
 
 
+def trim_logs():
+    """Kürzt die Poller-Logs auf die letzten LOG_KEEP_BYTES, sobald eines über
+    LOG_MAX_BYTES wächst. HA hängt per „>>" an (O_APPEND), daher landen weitere
+    Ausgaben danach korrekt am neuen Dateiende."""
+    for path in LOG_FILES:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if size <= LOG_MAX_BYTES:
+            continue
+        try:
+            with open(path, "r+b") as f:
+                f.seek(size - LOG_KEEP_BYTES)
+                tail = f.read()
+                nl = tail.find(b"\n")
+                if nl != -1:
+                    tail = tail[nl + 1:]  # nicht mitten in einer Zeile beginnen
+                head = (f"[{datetime.now().isoformat(timespec='seconds')}] Log gekürzt "
+                        f"({size // 1024} KB → letzte {len(tail) // 1024} KB)\n").encode()
+                f.seek(0)
+                f.write(head + tail)
+                f.truncate()
+        except Exception as exc:
+            print(f"  Log-Kürzung {path} fehlgeschlagen: {exc}", file=sys.stderr)
+
+
 def main():
+    try:
+        trim_logs()
+    except Exception as exc:
+        print(f"  trim_logs Fehler: {exc}", file=sys.stderr)
     # Selbst-Update ZUERST (höchstens 1×/Tag) — läuft auch, wenn weiter unten
     # wegen fehlender memberServices abgebrochen würde, damit ein Fix sicher
     # ankommt. Darf den Lauf niemals sprengen.
