@@ -24,6 +24,26 @@ window.addEventListener("ha-write-denied", () => {
   );
 });
 
+// Unerwartete Fehler sichtbar machen statt still zu scheitern: Ein Fehler beim
+// Zeichnen lässt sonst z.B. das Umblättern einfach „hängen", ohne Hinweis.
+// Gedrosselt, damit eine Fehlerschleife nicht im Sekundentakt Banner zeigt.
+let _lastErrorBannerAt = 0;
+function reportUnexpectedError(msg: string): void {
+  console.error("[Familienkalender]", msg);
+  if (Date.now() - _lastErrorBannerAt < 30_000) return;
+  _lastErrorBannerAt = Date.now();
+  // showTransientBanner ist weiter unten definiert (Funktions-Hoisting).
+  try { showTransientBanner(`Anzeigefehler: ${msg.slice(0, 120)}`, true); } catch { /* ignore */ }
+}
+window.addEventListener("error", (e) => reportUnexpectedError(e.message || String(e.error)));
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason as unknown;
+  const msg = r instanceof Error ? r.message : String(r);
+  // Netzwerkfehler (offline, HA nicht erreichbar) sind kein Anzeigefehler.
+  if (/fetch|network|load failed|abort/i.test(msg)) return;
+  reportUnexpectedError(msg);
+});
+
 // Reload when a NEW service worker takes over so fresh JS runs — but guarded:
 // fire at most ONCE per page life, and NOT on first install. An unguarded
 // reload here reset the active tab (and could ping-pong) every time the SW
@@ -68,7 +88,7 @@ import {
 import type { CalendarEvent, FamilyMember, ShoppingItem, TabKey, TodoItem } from "./types.ts";
 
 function escHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function isEmojiInitial(s: string): boolean {
@@ -224,7 +244,13 @@ function loadCachedEvents(): CalendarEvent[] {
     const raw = localStorage.getItem(EVENTS_CACHE_KEY);
     if (!raw) return [];
     const arr = JSON.parse(raw) as Array<Omit<CalendarEvent, "start" | "end"> & { start: string; end: string }>;
-    return arr.map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) }));
+    return arr.map((e) => ({
+      ...e,
+      // Ältere Caches können Termine ohne Titel enthalten (→ normalizeEvent).
+      summary: typeof e.summary === "string" && e.summary.trim() ? e.summary : "(ohne Titel)",
+      start: new Date(e.start),
+      end: new Date(e.end),
+    }));
   } catch {
     return [];
   }
@@ -1690,7 +1716,7 @@ function showNotificationsSheet(): void {
   let availableServices: string[] = [];
 
   function escHtml(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function haYaml(mapping: Record<string, string[]>): string {
@@ -2415,7 +2441,7 @@ function showSearchSheet(): void {
   }
 
   function escHtml(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function renderResults(query: string): void {
