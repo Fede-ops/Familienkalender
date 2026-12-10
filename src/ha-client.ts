@@ -239,7 +239,9 @@ function normalizeEvent(raw: RawHAEvent, calendarId: string): CalendarEvent {
     // Use epoch ms (not the raw string) so the fallback UID is stable
     // regardless of whether HA returns "+02:00" or "Z" timezone format.
     uid: raw.uid ?? `${calendarId}-${startMs}-${raw.summary}`,
-    summary: raw.summary,
+    // HA kann Termine ohne Titel liefern (summary null/fehlend). Ein fehlender
+    // Titel ließ das Zeichnen der Woche abstürzen → Umblättern blieb hängen.
+    summary: typeof raw.summary === "string" && raw.summary.trim() ? raw.summary : "(ohne Titel)",
     start: startDate,
     end: endDate,
     allDay,
