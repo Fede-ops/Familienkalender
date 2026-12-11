@@ -4,7 +4,7 @@
 - Config-Screen hat Zurück-Knopf (#53), Filter-Sheet hat Schließen-Knopf (#54).
 - Antippen von Terminen sucht auch erzeugte Einträge (Feiertage, Geburtstage, MotoGP, #103); diese sind schreibgeschützt.
 - Termin ohne Titel ließ das Zeichnen abstürzen → Umblättern hing (#107). Jetzt „(ohne Titel)" (HA + Cache), Escape-Funktionen null-sicher.
-- Unerwartete Fehler zeigen ein rotes Banner „Anzeigefehler: …" (max. 1×/30 s, Netzwerkfehler ausgenommen) → bei „hängt"-Meldungen nach dem Bannertext fragen.
+- Unerwartete Fehler zeigen ein rotes Banner „Anzeigefehler: …" (max. 1×/30 s; Netzwerkfehler und fremde „Script error." ausgenommen, #108) → bei „hängt"-Meldungen nach dem Bannertext fragen.
 
 ## Termine anlegen
 - Quick-Add (nur bei neuem Termin, dezent, kein Autofokus): DE/EN/ES, z.B. „1330", „14 Uhr", „nächsten Mittwoch" = nächste Kalenderwoche; springt in die Woche des Termins (`src/views/quick-parse.ts`).
