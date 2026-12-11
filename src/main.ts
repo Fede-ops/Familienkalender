@@ -35,7 +35,17 @@ function reportUnexpectedError(msg: string): void {
   // showTransientBanner ist weiter unten definiert (Funktions-Hoisting).
   try { showTransientBanner(`Anzeigefehler: ${msg.slice(0, 120)}`, true); } catch { /* ignore */ }
 }
-window.addEventListener("error", (e) => reportUnexpectedError(e.message || String(e.error)));
+window.addEventListener("error", (e) => {
+  // „Script error." ohne Datei = Fehler aus einem FREMDEN Skript (Safari-
+  // Inhaltsblocker, iOS-Systemfunktionen …). Der Browser verschweigt dabei alle
+  // Details; mit der App hat das nichts zu tun → nicht als Banner melden.
+  const fromApp = !!e.filename && e.filename.startsWith(location.origin);
+  if (!fromApp || /^script error\.?$/i.test(e.message ?? "")) {
+    console.warn("[Familienkalender] Fremder Skriptfehler ignoriert:", e.message, e.filename);
+    return;
+  }
+  reportUnexpectedError(e.message || String(e.error));
+});
 window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason as unknown;
   const msg = r instanceof Error ? r.message : String(r);
