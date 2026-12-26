@@ -22,7 +22,8 @@ export interface ModalState {
   editUid?: string;
   // Preserved during edit so meta-tags survive a save without being visible to the user
   seriesId?: string;        // [sid:xxx] from original description
-  seriesRrule?: string;     // [rrule:...] from original description
+  seriesRrule?: string;
+  tzTags?: string;          // [tz:…]/[tz_end:…] aus der Original-Beschreibung (Ortszeit)     // [rrule:...] from original description
 }
 
 // Map JS getDay() (0=Sun) → RRULE day code

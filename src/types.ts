@@ -15,6 +15,8 @@ export interface CalendarEvent {
   location?: string;
   memberId?: string;
   recurrenceId?: string;
+  /** Nur Anzeige-Kopien: Hinweis „Ortszeit …“, wenn in der Zeitzone des Ortes angezeigt. */
+  tzNote?: string;
 }
 
 export type ViewMode = "week" | "month";
