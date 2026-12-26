@@ -294,8 +294,14 @@ def create_ha_event(ev):
                 end_iso = (datetime.fromisoformat(start_iso) + timedelta(hours=1)).isoformat()
         except (ValueError, TypeError):
             pass
-        payload["start_date_time"] = start_iso
-        payload["end_date_time"]   = end_iso
+        # HA lehnt Start/Ende mit unterschiedlichem Offset ab (Flug über
+        # Zeitzonen) → beide in UTC senden, HA rechnet selbst um.
+        try:
+            payload["start_date_time"] = datetime.fromisoformat(start_iso).astimezone(timezone.utc).isoformat()
+            payload["end_date_time"]   = datetime.fromisoformat(end_iso).astimezone(timezone.utc).isoformat()
+        except (ValueError, TypeError):
+            payload["start_date_time"] = start_iso
+            payload["end_date_time"]   = end_iso
     if ev.get("location"):
         payload["location"] = ev["location"]
     desc = ev.get("description") or ""
