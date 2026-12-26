@@ -64,9 +64,10 @@ ENTITIES_BACKUP_FILE = "/config/scripts/entities_backup.json"
 BIRTHDAY_DONE_FILE   = "/config/scripts/birthday_done_backup.json"
 # Einmalige Ortszeit-Korrektur alter E-Mail-Importe (→ fix_imported_timezones).
 IMPORT_CALENDAR = "calendar.bebos"          # Ziel von email_to_calendar.py
-TZ_DONE_FILE    = "/config/scripts/tz_fix_done.json"   # erledigt + alte Werte
-TZ_STAMP_FILE   = "/config/scripts/.last_tz_fix"
-TZ_RETRY_S      = 30 * 60
+TZ_DONE_FILE    = "/config/scripts/tz_fix2_done.json"  # erledigt + alte Werte
+TZ_STAMP_FILE   = "/config/scripts/tz_fix2_try.json"   # Zeit + Zahl der Versuche
+TZ_RETRY_S      = 5 * 60
+TZ_MAX_TRIES    = 12
 # Logs, in die HA (shell_command „>> … 2>&1") nur anhängt. Der Poller kürzt sie
 # selbst, sonst wachsen sie unbegrenzt (es waren schon 16 MB).
 LOG_FILES = ["/config/scripts/reminder_poller.log", "/config/scripts/email_poller.log"]
@@ -355,6 +356,8 @@ def _ws_recv(sock):
         payload = bytes(p ^ mask[i % 4] for i, p in enumerate(payload))
     if opcode == 0x8:
         raise ConnectionError("WebSocket-Close")
+    if opcode in (0x9, 0xA):      # Ping/Pong → nächste echte Nachricht
+        return _ws_recv(sock)
     return payload.decode("utf-8", "replace")
 
 
@@ -378,8 +381,11 @@ def ws_run(commands):
             f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         ).encode())
         resp = b""
-        while b"\r\n\r\n" not in resp:
-            chunk = sock.recv(1024)
+        # Byteweise lesen: HA schickt „auth_required" oft im selben TCP-Paket.
+        # Ein größerer Block würde es mitlesen und verwerfen → Verbindung hängt,
+        # bis HA sie schließt („WebSocket-Close").
+        while not resp.endswith(b"\r\n\r\n"):
+            chunk = sock.recv(1)
             if not chunk:
                 raise ConnectionError("Handshake fehlgeschlagen")
             resp += chunk
@@ -608,6 +614,26 @@ def set_device_cli(services):
     print("Rückgängig machen: python3 reminder_poller.py --clear-device")
 
 
+def fix_times_cli():
+    """Ortszeit-Korrektur sofort ausführen und das Ergebnis anzeigen."""
+    print("Bereits erledigt." if os.path.exists(TZ_DONE_FILE) else "Korrigiere …")
+    fix_imported_timezones(force=True)
+    now = datetime.now()
+    a, b = (d.strftime("%Y-%m-%dT%H:%M:%S") for d in (now, now + timedelta(days=60)))
+    print("Stand (Ortszeit):")
+    for ev in ha_get(f"/api/calendars/{IMPORT_CALENDAR}?start={a}&end={b}"):
+        st = parse_iso_aware((ev.get("start") or {}).get("dateTime") or "")
+        en = parse_iso_aware((ev.get("end") or {}).get("dateTime") or "")
+        if not st or not en:
+            continue
+        desc = ev.get("description") or ""
+        z1 = re.search(r"\[tz:([^\]]+)\]", desc)
+        z2 = re.search(r"\[tz_end:([^\]]+)\]", desc) or z1
+        if z1:
+            st, en = st.astimezone(_zone(z1.group(1))), en.astimezone(_zone(z2.group(1)))
+        print(f" {st:%d.%m. %H:%M}-{en:%H:%M} {'ok ' if z1 else 'Wien'} {(ev.get('summary') or '')[:28]}")
+
+
 def clear_device_cli():
     try:
         os.remove(NOTIFY_OVERRIDE_FILE)
@@ -751,7 +777,7 @@ def _claude_json(prompt, max_tokens=1500):
         return None
 
 
-def fix_imported_timezones():
+def fix_imported_timezones(force=False):
     """Korrigiert EINMALIG Termine, die der E-Mail-Import falsch gespeichert hat.
 
     Bis Dez. 2026 legte der Import jede gedruckte Uhrzeit als Wiener Zeit ab,
@@ -760,18 +786,24 @@ def fix_imported_timezones():
     Termine als Ortszeit gesetzt und `[tz:Zone]` (+ `[tz_end:Zone]`) ergänzt.
     Nur Import-Kalender, nur künftige Termine, nur einmal: Neue Importe sind
     bereits richtig und dürfen nicht nochmals verschoben werden. Bei Fehlern
-    neuer Versuch nach 30 min; schon markierte Termine werden übersprungen."""
+    oder unvollständiger Claude-Antwort neuer Versuch nach 5 min (max. 12×);
+    schon markierte Termine werden übersprungen. force ignoriert die Wartezeit."""
     vienna = _zone("Europe/Vienna")
     if os.path.exists(TZ_DONE_FILE) or not ANTHROPIC_API_KEY or not vienna:
         return
+    now = datetime.now()
+    tries = 0
     try:
-        if (datetime.now().timestamp() - os.path.getmtime(TZ_STAMP_FILE)) < TZ_RETRY_S:
+        with open(TZ_STAMP_FILE, encoding="utf-8") as f:
+            last = json.load(f)
+        tries = int(last["tries"])
+        if not force and now.timestamp() - float(last["ts"]) < TZ_RETRY_S:
             return
     except Exception:
         pass
-    now = datetime.now()
+    tries += 1
     with open(TZ_STAMP_FILE, "w", encoding="utf-8") as f:
-        f.write(now.isoformat())
+        json.dump({"ts": now.timestamp(), "tries": tries}, f)
     start = now.strftime("%Y-%m-%dT%H:%M:%S")
     end = (now + timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%S")
     cands = [ev for ev in ha_get(f"/api/calendars/{IMPORT_CALENDAR}?start={start}&end={end}")
@@ -787,27 +819,26 @@ def fix_imported_timezones():
                              "description": (ev.get("description") or "")[:200]},
                             ensure_ascii=False) for i, ev in enumerate(cands)]
         result = _claude_json(
-            "Die folgenden Kalendertermine gehören einer Familie in Wien. Finde NUR "
-            "die Termine, die laut Ortsangabe (Flughafen, Stadt, Hotel, Adresse) in "
-            "einer anderen Zeitzone als Europe/Vienna beginnen oder enden. Für Flüge: "
-            "tz = IANA-Zone des Abflughafens, tz_end = IANA-Zone des Zielflughafens. "
-            "Sonst tz = IANA-Zone des Ortes, tz_end = null. Im Zweifel weglassen. "
-            "Antworte AUSSCHLIESSLICH als JSON-Objekt "
-            '{"<id>": {"tz": "…", "tz_end": "…"}}, {} wenn keiner passt.\n\n'
+            "Die folgenden Kalendertermine gehören einer Familie in Wien. Gib für "
+            "JEDEN Termin die IANA-Zeitzone an, in der er beginnt (tz) und endet "
+            "(tz_end). Bei Flügen: Zone des Abflug- bzw. Zielflughafens. Ohne "
+            "erkennbaren Ort oder im Zweifel: Europe/Vienna. Nur gültige IANA-Namen "
+            "(Atlanta ist America/New_York). Keine id auslassen. Antworte "
+            "AUSSCHLIESSLICH als JSON-Objekt "
+            '{"<id>": {"tz": "…", "tz_end": "…"}}.\n\n'
             + "\n".join(lines), max_tokens=3000)
         if result is None:
             return  # Fehler → später erneut
 
-    ops, backup = [], []
-    for key, val in result.items():
-        try:
-            ev = cands[int(key)]
-        except (ValueError, IndexError, TypeError):
-            continue
+    ops, backup, open_items = [], [], []
+    for i, ev in enumerate(cands):
+        val = result.get(str(i))
         tz_s = val.get("tz") if isinstance(val, dict) else None
-        if not _zone(tz_s):
+        tz_e = (val.get("tz_end") or tz_s) if isinstance(val, dict) else None
+        if not _zone(tz_s) or not _zone(tz_e):
+            # Ausgelassen oder ungültige Zone → nicht als erledigt werten.
+            open_items.append(ev.get("summary") or "?")
             continue
-        tz_e = val.get("tz_end") if _zone(val.get("tz_end")) else tz_s
         st = parse_iso_aware(ev["start"]["dateTime"])
         en = parse_iso_aware(ev["end"]["dateTime"])
         if not st or not en:
@@ -837,7 +868,10 @@ def fix_imported_timezones():
         for b, ok in zip(backup, res):
             print(f"  Ortszeit {'korrigiert' if ok else 'FEHLER'}: {b['summary']} "
                   f"{b['alt'][0]} → {b['neu'][0]}")
-        if not all(res):
+        open_items += [b["summary"] for b, ok in zip(backup, res) if not ok]
+    if open_items:
+        print(f"  Ortszeit noch offen (Versuch {tries}/{TZ_MAX_TRIES}): {', '.join(open_items)}")
+        if tries < TZ_MAX_TRIES:
             return
     _write_if_changed(TZ_DONE_FILE, {"done": now.isoformat(), "events": backup})
 
@@ -1634,6 +1668,8 @@ if __name__ == "__main__":
         test_all_notify_cli()
     elif len(sys.argv) > 2 and sys.argv[1] == "--set-device":
         set_device_cli(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == "--fix-times":
+        fix_times_cli()
     elif len(sys.argv) > 1 and sys.argv[1] == "--clear-device":
         clear_device_cli()
     else:

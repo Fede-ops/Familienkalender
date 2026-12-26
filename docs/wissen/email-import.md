@@ -8,7 +8,7 @@
 - Gedruckte Uhrzeit gilt in der Zone des ORTES: Claude liefert `timezone`/`end_timezone` (Flug: Abflug-/Zielort), ICS `TZID` wird gelesen; ohne Ort → `Europe/Vienna`; `Z` bleibt UTC (#109).
 - Weicht der Ort von Wien ab → `[tz:Zone]` + ggf. `[tz_end:Zone]` in der Beschreibung → App zeigt „Ortszeit …" (`toDisplayTz`), Tags bleiben beim Bearbeiten erhalten.
 - HA lehnt Start/Ende mit verschiedenem Offset ab („same timezone") → immer beide in UTC senden (#110).
-- Alt-Importe: Poller `fix_imported_timezones` korrigiert einmalig (nur `calendar.bebos`, künftige); alte Werte in `tz_fix_done.json`.
+- Alt-Importe: Poller `fix_imported_timezones` korrigiert einmalig (nur `calendar.bebos`, künftige); alte Werte in `tz_fix2_done.json`. Sofort + Ergebnisliste: `reminder_poller.py --fix-times` (#111).
 - Endzeit ≤ Start → +1 h.
 - Log: `roh=… → gesendet=…` (#87).
 

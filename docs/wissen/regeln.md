@@ -6,6 +6,8 @@
 - Nie „gelöst" melden ohne Beleg. Erst Diagnose (→ poller.md `diag.py`), dann Fix. Kein Raten in Schleifen.
 - UI-Änderungen vor Abschluss im Browser testen (Playwright, `?demo`) – #101 ging ungetestet und kaputt raus.
 
+- HA-Änderungen gegen echtes HA testen, nicht nur nachbauen: `uv pip install homeassistant` (Python 3.14), local_calendar anlegen – #109 scheiterte an ungetesteter HA-Prüfung.
+
 ## Terminal
 - Nutzer oft mobil; Copy-Paste im HA-Terminal geht nicht → nur kurze, abtippbare Befehle.
 - Ziel: kein Terminal nötig (Poller-Selbst-Update, → poller.md).
