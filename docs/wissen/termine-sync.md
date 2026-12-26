@@ -9,6 +9,9 @@
 - Personenwechsel = anderer Kalender: neu anlegen + alte UID löschen.
 - Frisch angelegte Termine haben `local-…`-UID → `resolveHAUid` sucht echte UID (Titel + Datum), dann löschen/ändern.
 
+## WebSocket (Poller `ws_run`)
+- Bis #111 ging HAs erste Nachricht beim Handshake zeitweise verloren (Test: 40/120 Abbrüche, „WebSocket-Close") → Löschen/Ändern klappte sporadisch nicht. Handshake liest jetzt byteweise.
+
 ## Zeitzone
 - App sendet Zeiten mit Offset (`fmtDateTimeTZ`, #74).
 - E-Mail-Import → email-import.md.
