@@ -21,7 +21,7 @@ import ssl
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 # ── Konfiguration ────────────────────────────────────────────────────────────
@@ -396,6 +396,9 @@ def ws_run(commands):
                 msg = json.loads(_ws_recv(sock))
                 if msg.get("type") == "result" and msg.get("id") == i:
                     results[i - 1] = bool(msg.get("success"))
+                    if not results[i - 1]:
+                        print(f"  HA lehnt {cmd.get('type')} ab: "
+                              f"{(msg.get('error') or {}).get('message')}", file=sys.stderr)
                     break
         return results
     finally:
@@ -811,7 +814,8 @@ def fix_imported_timezones():
             continue
         if not (_tz_differs_from_vienna(tz_s, st) or _tz_differs_from_vienna(tz_e, en)):
             continue
-        # Gleiche Wanduhrzeit, aber in der Zone des Ortes.
+        # Gleiche Wanduhrzeit, aber in der Zone des Ortes. Gesendet wird UTC: HA
+        # lehnt Start/Ende mit unterschiedlichem Offset ab (Flug über Zonen).
         new_st = st.astimezone(vienna).replace(tzinfo=_zone(tz_s))
         new_en = en.astimezone(vienna).replace(tzinfo=_zone(tz_e))
         if new_en <= new_st:
@@ -819,8 +823,8 @@ def fix_imported_timezones():
             continue
         tags = f"[tz:{tz_s}]" + (f"\n[tz_end:{tz_e}]" if tz_e != tz_s else "")
         desc = ev.get("description") or ""
-        event = {"summary": ev.get("summary") or "", "dtstart": new_st.isoformat(),
-                 "dtend": new_en.isoformat(), "description": f"{desc}\n{tags}" if desc else tags}
+        event = {"summary": ev.get("summary") or "", "dtstart": new_st.astimezone(timezone.utc).isoformat(),
+                 "dtend": new_en.astimezone(timezone.utc).isoformat(), "description": f"{desc}\n{tags}" if desc else tags}
         if ev.get("location"):
             event["location"] = ev["location"]
         ops.append({"type": "calendar/event/update", "entity_id": IMPORT_CALENDAR,

@@ -1025,6 +1025,17 @@ function wallClockIn(d: Date, tz: string): Date | null {
   } catch { return null; }
 }
 
+// Umkehrung von wallClockIn: Ortszeit (als lokales Date) → echter Zeitpunkt.
+function instantFromWall(wall: Date, tz: string): Date {
+  let t = new Date(wall);
+  for (let i = 0; i < 2; i++) {
+    const shown = wallClockIn(t, tz);
+    if (!shown) return wall;
+    t = new Date(t.getTime() + wall.getTime() - shown.getTime());
+  }
+  return t;
+}
+
 // Anzeige-Kopie in Ortszeit — nur wenn sie sich von der Handy-Zeit unterscheidet.
 function toDisplayTz(e: CalendarEvent): CalendarEvent {
   if (e.allDay) return e;
@@ -3034,11 +3045,13 @@ function showEventDetail(ev: CalendarEvent): void {
 
 function openEditModal(ev: CalendarEvent): void {
   const memberId = ev.memberId ?? state.members[0]?.id ?? "";
-  const startDate = new Date(ev.start);
+  // Termine mit [tz:…] in Ortszeit bearbeiten; saveEvent rechnet zurück.
+  const shown = toDisplayTz(ev);
+  const startDate = new Date(shown.start);
   // ev.end is inclusive (normalizeEvent subtracts 1 day); modal stores allDay end as exclusive
   const endDate = ev.allDay
     ? new Date(ev.end.getTime() + 86_400_000)
-    : new Date(ev.end);
+    : new Date(shown.end);
   const JS_DAY_TO_RRULE = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
   const weekDay = JS_DAY_TO_RRULE[startDate.getDay()];
   const weekPos = Math.min(4, Math.ceil(startDate.getDate() / 7));
@@ -3093,6 +3106,7 @@ function openEditModal(ev: CalendarEvent): void {
     seriesId: seriesId ?? undefined,
     seriesRrule: rruleRaw ?? undefined,
     tzTags: (ev.description?.match(/\[tz(?:_end)?:[^\]]+\]/g) ?? []).join("\n") || undefined,
+    tzNote: shown.tzNote,
     reminderMinutes: extractReminder(ev.description),
   };
   render();
@@ -3497,7 +3511,13 @@ function queueCalendarUpdate(
 
 async function saveEvent(): Promise<void> {
   if (!state.modal) return;
-  const { summary, startDate, endDate, allDay, memberId, location, seriesId, seriesRrule, reminderMinutes } = state.modal;
+  const { summary, allDay, memberId, location, seriesId, seriesRrule, reminderMinutes } = state.modal;
+  let { startDate, endDate } = state.modal;
+  const modalTz = extractTz(state.modal.tzTags);
+  if (modalTz.start && !allDay) {
+    startDate = instantFromWall(startDate, modalTz.start);
+    endDate = instantFromWall(endDate, modalTz.end ?? modalTz.start);
+  }
   const rruleStr = buildRruleString(state.modal);
   // When editing a series event, preserve the [sid:] and [rrule:] meta-tags in the description
   // so series membership and recurrence info survive the edit.

@@ -23,6 +23,7 @@ export interface ModalState {
   // Preserved during edit so meta-tags survive a save without being visible to the user
   seriesId?: string;        // [sid:xxx] from original description
   seriesRrule?: string;
+  tzNote?: string;          // „Ortszeit …“ — Start/Ende im Dialog sind Ortszeit
   tzTags?: string;          // [tz:…]/[tz_end:…] aus der Original-Beschreibung (Ortszeit)     // [rrule:...] from original description
 }
 
@@ -223,7 +224,7 @@ export function renderEventModal(state: ModalState, members: FamilyMember[], occ
                 <input class="field__input" type="date" id="modal-end" value="${fmtDateLocal(endDisplayDate)}" />
                </div>`
             : `<div class="field field--datetime">
-                <span class="field__label">Beginnt</span>
+                <span class="field__label">Beginnt${state.tzNote ? ` · ${escapeHtml(state.tzNote)}` : ""}</span>
                 <input class="field__input" type="datetime-local" id="modal-start" value="${fmtDateTimeLocal(state.startDate)}" />
                </div>
                <div class="field field--datetime">
