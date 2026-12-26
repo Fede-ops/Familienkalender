@@ -1041,22 +1041,6 @@ function toDisplayTz(e: CalendarEvent): CalendarEvent {
   return { ...e, start, end, tzNote: note };
 }
 
-function currentTimeZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "?"; } catch { return "?"; }
-}
-
-// Zeitzone beim Laden merken. Kehrt man nach einer Reise in die App zurück und
-// die Zeitzone hat sich geändert, neu laden — sonst rechnet die Seite weiter
-// mit der alten Zone (alle Uhrzeiten verschoben).
-const _tzAtLoad = currentTimeZone();
-const _offsetAtLoad = new Date().getTimezoneOffset();
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
-  if (currentTimeZone() !== _tzAtLoad || new Date().getTimezoneOffset() !== _offsetAtLoad) {
-    window.location.reload();
-  }
-});
-
 function visibleEvents(): CalendarEvent[] {
   const holidays = holidayEvents();
   const birthdays = birthdayEvents();
@@ -1136,9 +1120,7 @@ function render(): void {
     const label = `${d.getDate().toString().padStart(2, "0")}.${(d.getMonth() + 1).toString().padStart(2, "0")} ${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
     const chip = document.createElement("span");
     chip.className = "build-chip";
-    // Zeitzone, mit der die App rechnet — macht eine veraltete Zeitzone sichtbar
-    // (iOS behält sie in einer im Hintergrund laufenden Web-App ggf. bei).
-    chip.textContent = `v${label} · ${tzCity(currentTimeZone())}`;
+    chip.textContent = `v${label}`;
     chip.title = __BUILD_TIME__;
     toolbar.appendChild(chip);
   }
