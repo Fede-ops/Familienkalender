@@ -62,6 +62,11 @@ NOTIF_CACHE       = "/config/scripts/notif_config_cache.json"
 # jedem Neustart verliert (→ _sensor_with_backup).
 ENTITIES_BACKUP_FILE = "/config/scripts/entities_backup.json"
 BIRTHDAY_DONE_FILE   = "/config/scripts/birthday_done_backup.json"
+# Einmalige Ortszeit-Korrektur alter E-Mail-Importe (→ fix_imported_timezones).
+IMPORT_CALENDAR = "calendar.bebos"          # Ziel von email_to_calendar.py
+TZ_DONE_FILE    = "/config/scripts/tz_fix_done.json"   # erledigt + alte Werte
+TZ_STAMP_FILE   = "/config/scripts/.last_tz_fix"
+TZ_RETRY_S      = 30 * 60
 # Logs, in die HA (shell_command „>> … 2>&1") nur anhängt. Der Poller kürzt sie
 # selbst, sonst wachsen sie unbegrenzt (es waren schon 16 MB).
 LOG_FILES = ["/config/scripts/reminder_poller.log", "/config/scripts/email_poller.log"]
@@ -702,6 +707,143 @@ def _claude_categorize(titles, cats):
     except Exception as exc:
         print(f"  KI-Kategorisierung Fehler: {exc}", file=sys.stderr)
         return {}
+
+
+def _zone(name):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name) if isinstance(name, str) and name else None
+    except Exception:
+        return None
+
+
+def _tz_differs_from_vienna(zone_name, dt):
+    z, vie = _zone(zone_name), _zone("Europe/Vienna")
+    if not z or not vie or dt is None:
+        return False
+    return dt.astimezone(z).utcoffset() != dt.astimezone(vie).utcoffset()
+
+
+def _claude_json(prompt, max_tokens=1500):
+    """Claude-Aufruf, Antwort als JSON-Objekt. None bei Fehler (≠ leeres Ergebnis)."""
+    if not ANTHROPIC_API_KEY:
+        return None
+    payload = json.dumps({
+        "model": "claude-haiku-4-5-20251001",
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages", data=payload,
+        headers={"Content-Type": "application/json", "x-api-key": ANTHROPIC_API_KEY,
+                 "anthropic-version": "2023-06-01"},
+    )
+    try:
+        with urllib.request.urlopen(req, context=ssl.create_default_context(), timeout=30) as resp:
+            raw = json.loads(resp.read())["content"][0]["text"]
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        return json.loads(m.group()) if m else {}
+    except Exception as exc:
+        print(f"  Ortszeit-KI Fehler: {exc}", file=sys.stderr)
+        return None
+
+
+def fix_imported_timezones():
+    """Korrigiert EINMALIG Termine, die der E-Mail-Import falsch gespeichert hat.
+
+    Bis Dez. 2026 legte der Import jede gedruckte Uhrzeit als Wiener Zeit ab,
+    auch bei Flügen/Unterkünften im Ausland (07:00 New York → 07:00 Wien, am
+    Handy in New York also 01:00). Hier wird die Wiener Wanduhrzeit derselben
+    Termine als Ortszeit gesetzt und `[tz:Zone]` (+ `[tz_end:Zone]`) ergänzt.
+    Nur Import-Kalender, nur künftige Termine, nur einmal: Neue Importe sind
+    bereits richtig und dürfen nicht nochmals verschoben werden. Bei Fehlern
+    neuer Versuch nach 30 min; schon markierte Termine werden übersprungen."""
+    vienna = _zone("Europe/Vienna")
+    if os.path.exists(TZ_DONE_FILE) or not ANTHROPIC_API_KEY or not vienna:
+        return
+    try:
+        if (datetime.now().timestamp() - os.path.getmtime(TZ_STAMP_FILE)) < TZ_RETRY_S:
+            return
+    except Exception:
+        pass
+    now = datetime.now()
+    with open(TZ_STAMP_FILE, "w", encoding="utf-8") as f:
+        f.write(now.isoformat())
+    start = now.strftime("%Y-%m-%dT%H:%M:%S")
+    end = (now + timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%S")
+    cands = [ev for ev in ha_get(f"/api/calendars/{IMPORT_CALENDAR}?start={start}&end={end}")
+             if ev.get("uid") and (ev.get("start") or {}).get("dateTime")
+             and (ev.get("end") or {}).get("dateTime")
+             and "[tz:" not in (ev.get("description") or "")
+             and not ev.get("rrule") and not ev.get("recurrence_id")]
+
+    result = {}
+    if cands:
+        lines = [json.dumps({"id": i, "summary": ev.get("summary") or "",
+                             "location": ev.get("location") or "",
+                             "description": (ev.get("description") or "")[:200]},
+                            ensure_ascii=False) for i, ev in enumerate(cands)]
+        result = _claude_json(
+            "Die folgenden Kalendertermine gehören einer Familie in Wien. Finde NUR "
+            "die Termine, die laut Ortsangabe (Flughafen, Stadt, Hotel, Adresse) in "
+            "einer anderen Zeitzone als Europe/Vienna beginnen oder enden. Für Flüge: "
+            "tz = IANA-Zone des Abflughafens, tz_end = IANA-Zone des Zielflughafens. "
+            "Sonst tz = IANA-Zone des Ortes, tz_end = null. Im Zweifel weglassen. "
+            "Antworte AUSSCHLIESSLICH als JSON-Objekt "
+            '{"<id>": {"tz": "…", "tz_end": "…"}}, {} wenn keiner passt.\n\n'
+            + "\n".join(lines), max_tokens=3000)
+        if result is None:
+            return  # Fehler → später erneut
+
+    ops, backup = [], []
+    for key, val in result.items():
+        try:
+            ev = cands[int(key)]
+        except (ValueError, IndexError, TypeError):
+            continue
+        tz_s = val.get("tz") if isinstance(val, dict) else None
+        if not _zone(tz_s):
+            continue
+        tz_e = val.get("tz_end") if _zone(val.get("tz_end")) else tz_s
+        st = parse_iso_aware(ev["start"]["dateTime"])
+        en = parse_iso_aware(ev["end"]["dateTime"])
+        if not st or not en:
+            continue
+        if not (_tz_differs_from_vienna(tz_s, st) or _tz_differs_from_vienna(tz_e, en)):
+            continue
+        # Gleiche Wanduhrzeit, aber in der Zone des Ortes.
+        new_st = st.astimezone(vienna).replace(tzinfo=_zone(tz_s))
+        new_en = en.astimezone(vienna).replace(tzinfo=_zone(tz_e))
+        if new_en <= new_st:
+            print(f"  Ortszeit übersprungen (Ende vor Beginn): {ev.get('summary')}")
+            continue
+        tags = f"[tz:{tz_s}]" + (f"\n[tz_end:{tz_e}]" if tz_e != tz_s else "")
+        desc = ev.get("description") or ""
+        event = {"summary": ev.get("summary") or "", "dtstart": new_st.isoformat(),
+                 "dtend": new_en.isoformat(), "description": f"{desc}\n{tags}" if desc else tags}
+        if ev.get("location"):
+            event["location"] = ev["location"]
+        ops.append({"type": "calendar/event/update", "entity_id": IMPORT_CALENDAR,
+                    "uid": ev["uid"], "event": event})
+        backup.append({"uid": ev["uid"], "summary": ev.get("summary"),
+                       "alt": [ev["start"]["dateTime"], ev["end"]["dateTime"]],
+                       "neu": [event["dtstart"], event["dtend"]]})
+    if ops:
+        res = ws_run(ops)
+        for b, ok in zip(backup, res):
+            print(f"  Ortszeit {'korrigiert' if ok else 'FEHLER'}: {b['summary']} "
+                  f"{b['alt'][0]} → {b['neu'][0]}")
+        if not all(res):
+            return
+    _write_if_changed(TZ_DONE_FILE, {"done": now.isoformat(), "events": backup})
+
+
+def parse_iso_aware(value):
+    """ISO-Zeit mit Offset → aware datetime (None bei Fehler)."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except Exception:
+        return None
 
 
 def ai_categorize_todos():
@@ -1460,6 +1602,11 @@ def main():
         ai_categorize_todos()
     except Exception as exc:
         print(f"  ai_categorize_todos Fehler: {exc}", file=sys.stderr)
+    # Einmalig: falsch importierte Reisezeiten (Flüge etc.) korrigieren.
+    try:
+        fix_imported_timezones()
+    except Exception as exc:
+        print(f"  fix_imported_timezones Fehler: {exc}", file=sys.stderr)
 
     # Geburtstage: Persistenz sichern/wiederherstellen (Daten + Lösch-Blockliste).
     sync_birthday_persistence()

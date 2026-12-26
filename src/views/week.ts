@@ -79,7 +79,9 @@ function renderEvent(event: CalendarEvent, member?: FamilyMember): string {
   const accent = member?.color ?? "#8E8E93";
   const bg = `linear-gradient(135deg,${hexToRgba(accent, 0.28)} 0%,${hexToRgba(accent, 0.08)} 100%)`;
   const avatarGrad = `linear-gradient(135deg,${accent} 0%,${shade(accent, -30)} 100%)`;
-  const timeLabel = event.allDay ? "Ganztägig" : `${fmtTime(event.start)} – ${fmtTime(event.end)}`;
+  const timeLabel = event.allDay
+    ? "Ganztägig"
+    : `${fmtTime(event.start)} – ${fmtTime(event.end)}${event.tzNote ? ` · ${escapeHtml(event.tzNote)}` : ""}`;
   return `<div class="event" data-action="event-detail" data-uid="${event.uid}" style="background:${bg};">
     <div class="event__bar" style="background:${avatarGrad};"></div>
     <div class="event__content">

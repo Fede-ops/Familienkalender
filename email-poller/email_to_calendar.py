@@ -24,6 +24,7 @@ try:
     from zoneinfo import ZoneInfo
     _LOCAL_TZ = ZoneInfo("Europe/Vienna")
 except Exception:
+    ZoneInfo = None
     _LOCAL_TZ = None  # Fallback: OS-Zeitzone via astimezone()
 
 # ── Konfiguration ────────────────────────────────────────────────────────────
@@ -86,7 +87,12 @@ def parse_ics(text):
             in_ev = False
         elif in_ev and ":" in line:
             key, _, val = line.partition(":")
-            current[key.split(";")[0]] = val
+            name = key.split(";")[0]
+            current[name] = val
+            # Zeitzone des Ortes merken (DTSTART;TZID=America/New_York:…)
+            m = re.search(r"TZID=([^;:]+)", key)
+            if m and name in ("DTSTART", "DTEND"):
+                current[name + "_TZID"] = m.group(1).strip('"')
 
     if not raw_events:
         return []
@@ -123,9 +129,12 @@ def parse_ics(text):
             except ValueError:
                 dt  = datetime.now().replace(minute=0, second=0, microsecond=0)
                 dte = dt + timedelta(hours=1)
+            tz_s = _valid_tz(ev.get("DTSTART_TZID"))
+            tz_e = _valid_tz(ev.get("DTEND_TZID")) or tz_s
             result.append({"summary": summary, "start": dt.isoformat(),
                             "end": dte.isoformat(), "all_day": False,
-                            "location": location, "description": desc})
+                            "location": location, "description": desc,
+                            "timezone": tz_s, "end_timezone": tz_e})
 
     return result
 
@@ -141,7 +150,15 @@ def parse_with_claude(text, pdf_bytes=None, image_parts=None):
         "Return ONLY a JSON array of objects, each with: "
         "summary (string), start (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS), "
         "end (same format), all_day (true/false), location (string or null), "
-        "description (string or null). "
+        "description (string or null), timezone (string or null), "
+        "end_timezone (string or null). "
+        "TIME ZONES: For timed events give start and end as the LOCAL wall-clock "
+        "times at the place where they happen, exactly as printed in the source, "
+        "WITHOUT any UTC offset. Set timezone to the IANA time zone name of the "
+        "place where the event starts (for flights: the departure airport, e.g. "
+        "\"America/New_York\") and end_timezone to the IANA zone where it ends "
+        "(for flights: the arrival airport; otherwise the same as timezone). "
+        "Use null if the place is not clear. "
         "IMPORTANT: Return each appointment only ONCE. Write the summary in the "
         "SAME language as the source text — do NOT translate it, and do NOT "
         "create additional language variants of the same event. Even if the "
@@ -206,7 +223,30 @@ def parse_with_claude(text, pdf_bytes=None, image_parts=None):
         return None
 
 
-def _to_local_iso(s):
+def _valid_tz(name):
+    """IANA-Zonenname prüfen; ungültig/leer → None."""
+    if not name or not isinstance(name, str) or ZoneInfo is None:
+        return None
+    try:
+        ZoneInfo(name)
+        return name
+    except Exception:
+        return None
+
+
+def _differs_from_vienna(zone, iso):
+    """True, wenn die Zone zum Zeitpunkt `iso` einen anderen UTC-Offset als
+    Wien hat (nur dann lohnt die Ortszeit-Anzeige in der App)."""
+    try:
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo(zone))
+        return dt.astimezone(ZoneInfo(zone)).utcoffset() != dt.astimezone(_LOCAL_TZ).utcoffset()
+    except Exception:
+        return False
+
+
+def _to_local_iso(s, zone=None):
     """Zeitangabe ohne Zeitzone (von Claude/floating ICS) explizit auf die
     lokale HA-Zeitzone setzen. Sonst legt HA eine zeitzonenlose Angabe als UTC
     aus und der Termin landet um den Offset verschoben (z.B. 14:40 → 16:40).
@@ -219,7 +259,11 @@ def _to_local_iso(s):
         # Naiv → als lokale Wanduhrzeit (Europe/Vienna) interpretieren und den
         # für dieses Datum korrekten Offset anhängen (DST-bewusst). Fällt auf die
         # OS-Zeitzone zurück, falls zoneinfo nicht verfügbar ist.
-        dt = dt.replace(tzinfo=_LOCAL_TZ) if _LOCAL_TZ else dt.astimezone()
+        # Ist der Ort bekannt (Flug, Reise), gilt dessen Zone, sonst Wien.
+        if zone and ZoneInfo is not None:
+            dt = dt.replace(tzinfo=ZoneInfo(zone))
+        else:
+            dt = dt.replace(tzinfo=_LOCAL_TZ) if _LOCAL_TZ else dt.astimezone()
     return dt.isoformat()
 
 
@@ -239,8 +283,10 @@ def create_ha_event(ev):
         payload["start_date"] = s.isoformat()
         payload["end_date"]   = e.isoformat()
     else:
-        start_iso = _to_local_iso(start)
-        end_iso   = _to_local_iso(end)
+        tz_s = _valid_tz(ev.get("timezone"))
+        tz_e = _valid_tz(ev.get("end_timezone")) or tz_s
+        start_iso = _to_local_iso(start, tz_s)
+        end_iso   = _to_local_iso(end, tz_e)
         # Endzeit muss nach der Startzeit liegen — fehlt/deckt sie sich (Claude
         # liefert bei Terminen ohne Endzeit oft end == start), sonst lehnt HA ab.
         try:
@@ -252,8 +298,17 @@ def create_ha_event(ev):
         payload["end_date_time"]   = end_iso
     if ev.get("location"):
         payload["location"] = ev["location"]
-    if ev.get("description"):
-        payload["description"] = ev["description"]
+    desc = ev.get("description") or ""
+    if not all_day:
+        # Ortszeit-Markierung für die App, wenn der Ort nicht auf Wiener Zeit läuft
+        # (die App zeigt solche Termine in der Uhrzeit des Ortes an).
+        if (tz_s and _differs_from_vienna(tz_s, start_iso)) or (tz_e and _differs_from_vienna(tz_e, end_iso)):
+            tags = f"[tz:{tz_s or tz_e}]"
+            if tz_e and tz_e != (tz_s or tz_e):
+                tags += f"\n[tz_end:{tz_e}]"
+            desc = f"{desc}\n{tags}" if desc else tags
+    if desc:
+        payload["description"] = desc
 
     req = urllib.request.Request(
         f"{HA_URL}/api/services/calendar/create_event",

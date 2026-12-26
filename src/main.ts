@@ -994,14 +994,63 @@ function motogpEvents(): CalendarEvent[] {
   return events;
 }
 
+// ── Ortszeit ───────────────────────────────────────────────────────────────
+// Termine an einem anderen Ort (z.B. Flüge) tragen in der Beschreibung
+// `[tz:America/New_York]` (Ort des Beginns) und optional `[tz_end:…]` (Ort des
+// Endes, z.B. Ankunftsflughafen). Gespeichert bleibt der echte Zeitpunkt; nur
+// die ANZEIGE zeigt die Uhrzeit des Ortes — wie auf Ticket/Buchung.
+function extractTz(desc: string | undefined): { start?: string; end?: string } {
+  if (!desc) return {};
+  return {
+    start: desc.match(/\[tz:([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)\]/)?.[1],
+    end: desc.match(/\[tz_end:([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)\]/)?.[1],
+  };
+}
+
+function tzCity(tz: string): string {
+  return (tz.split("/").pop() ?? tz).replace(/_/g, " ");
+}
+
+// Uhrzeit, die eine Wanduhr in `tz` zum Zeitpunkt `d` zeigt — als lokales Date
+// (für Tageszuordnung und Anzeige). Ungültige Zone → null.
+function wallClockIn(d: Date, tz: string): Date | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz, hourCycle: "h23",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    }).formatToParts(d);
+    const n = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    return new Date(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second"));
+  } catch { return null; }
+}
+
+// Anzeige-Kopie in Ortszeit — nur wenn sie sich von der Handy-Zeit unterscheidet.
+function toDisplayTz(e: CalendarEvent): CalendarEvent {
+  if (e.allDay) return e;
+  const tz = extractTz(e.description);
+  if (!tz.start) return e;
+  const endTz = tz.end ?? tz.start;
+  const start = wallClockIn(e.start, tz.start);
+  const end = wallClockIn(e.end, endTz);
+  if (!start || !end) return e;
+  if (start.getTime() === e.start.getTime() && end.getTime() === e.end.getTime()) return e;
+  const note = endTz !== tz.start
+    ? `Ortszeit ${tzCity(tz.start)} → ${tzCity(endTz)}`
+    : `Ortszeit ${tzCity(tz.start)}`;
+  return { ...e, start, end, tzNote: note };
+}
+
 function visibleEvents(): CalendarEvent[] {
   const holidays = holidayEvents();
   const birthdays = birthdayEvents();
   const motogp = motogpEvents();
   if (state.filterMemberIds.length === 0) {
-    return [...state.events, ...holidays, ...birthdays, ...motogp];
+    return [...state.events.map(toDisplayTz), ...holidays, ...birthdays, ...motogp];
   }
-  const regular = state.events.filter((e) => state.filterMemberIds.includes(e.memberId ?? ""));
+  const regular = state.events
+    .filter((e) => state.filterMemberIds.includes(e.memberId ?? ""))
+    .map(toDisplayTz);
   return [
     ...regular,
     ...(state.filterMemberIds.includes(HOLIDAY_MEMBER_ID)  ? holidays  : []),
@@ -2810,9 +2859,14 @@ function showEventDetail(ev: CalendarEvent): void {
   const fmtTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
   const diffDays = Math.round((ev.end.getTime() - ev.start.getTime()) / 86_400_000);
+  // Ortszeit (z.B. Flug): Hauptzeile in Ortszeit, darunter die Zeit am Handy.
+  const local = toDisplayTz(ev);
   const when = ev.allDay
     ? (diffDays > 1 ? `${fmtDate(ev.start)} – ${fmtDate(ev.end)}` : fmtDate(ev.start))
-    : `${fmtDate(ev.start)}, ${fmtTime(ev.start)} – ${fmtTime(ev.end)}`;
+    : `${fmtDate(local.start)}, ${fmtTime(local.start)} – ${fmtTime(local.end)}`;
+  const tzLine = local.tzNote
+    ? `<p class="detail-meta">${escHtml(local.tzNote)} · bei dir ${fmtDate(ev.start)}, ${fmtTime(ev.start)} – ${fmtTime(ev.end)}</p>`
+    : "";
 
   // Generierte Termine (Feiertage, MotoGP, Geburtstage) sind schreibgeschützt —
   // nur teilen. Geburtstage werden in der Geburtstags-Verwaltung gelöscht.
@@ -2855,6 +2909,7 @@ function showEventDetail(ev: CalendarEvent): void {
       <div class="detail-body">
         <p class="detail-title">${escHtml(ev.summary)}</p>
         <p class="detail-meta">${when}</p>
+        ${tzLine}
         ${member ? `<div class="detail-member"><span class="detail-avatar${isEmojiInitial(member.initial) ? " detail-avatar--emoji" : ""}" style="background:${grad};">${member.initial}</span><span class="detail-member-name">${escHtml(member.name)}</span></div>` : ""}
         ${ev.location ? `<p class="detail-location">📍 ${escHtml(ev.location)}</p>` : ""}
         ${stripMetaTags(ev.description) ? `<p class="detail-notes">${escHtml(stripMetaTags(ev.description)).replace(/\n/g, "<br>")}</p>` : ""}
@@ -3037,6 +3092,7 @@ function openEditModal(ev: CalendarEvent): void {
     editUid: ev.uid,
     seriesId: seriesId ?? undefined,
     seriesRrule: rruleRaw ?? undefined,
+    tzTags: (ev.description?.match(/\[tz(?:_end)?:[^\]]+\]/g) ?? []).join("\n") || undefined,
     reminderMinutes: extractReminder(ev.description),
   };
   render();
@@ -3066,6 +3122,7 @@ function stripMetaTags(description: string | undefined): string {
     .replace(/\n?\[sid:[a-z0-9]+\]/g, "")
     .replace(/\n?\[rrule:[^\]]+\]/g, "")
     .replace(/\n?\[remind:\d+\]/g, "")
+    .replace(/\n?\[tz(?:_end)?:[^\]]+\]/g, "")
     .trim();
 }
 
@@ -3447,6 +3504,10 @@ async function saveEvent(): Promise<void> {
   let notes = state.modal.notes;
   if (reminderMinutes > 0) {
     notes = notes ? `${notes}\n[remind:${reminderMinutes}]` : `[remind:${reminderMinutes}]`;
+  }
+  // Ortszeit-Markierung ([tz:…]) beim Bearbeiten erhalten.
+  if (state.modal.tzTags) {
+    notes = notes ? `${notes}\n${state.modal.tzTags}` : state.modal.tzTags;
   }
   if (seriesId && !rruleStr) {
     // No new recurrence selected: re-attach existing meta-tags silently
