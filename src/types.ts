@@ -28,6 +28,8 @@ export interface ShoppingItem {
   name: string;
   category: string;
   checked: boolean;
+  /** Kategorie wurde per KI (Poller) gesetzt — nicht durch Stichwörter überschreiben. */
+  aiCat?: boolean;
 }
 
 export interface TodoItem {

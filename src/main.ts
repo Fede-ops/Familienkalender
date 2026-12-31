@@ -1138,7 +1138,7 @@ function render(): void {
   bindEvents();
   setupDragDrop();
   setupLongPress();
-  setupTodoLongPress();
+  setupListLongPress();
   updateTabBarActive();
   updateFab();
   const modalNowOpen = !!state.modal;
@@ -1683,6 +1683,7 @@ function bindEvents(): void {
         { const inp = document.getElementById("list-input") as HTMLInputElement | null;
           if (inp?.value.trim()) addShoppingItem(); else inp?.focus(); }
       } else if (action === "toggle-item") {
+        if (suppressNextListTap) { suppressNextListTap = false; return; }
         const id = el.dataset.id;
         if (!id) return;
         const item = state.shopping.find((i) => i.id === id);
@@ -1702,7 +1703,7 @@ function bindEvents(): void {
           if (inp?.value.trim()) addTodoItem(); else inp?.focus(); }
       } else if (action === "complete-todo") {
         // Klick direkt nach einem Long-Press (Bearbeiten) nicht als Abhaken werten.
-        if (suppressNextTodoTap) { suppressNextTodoTap = false; return; }
+        if (suppressNextListTap) { suppressNextListTap = false; return; }
         const id = el.dataset.id;
         if (!id) return;
         const item = state.todos.find((i) => i.id === id);
@@ -2705,23 +2706,30 @@ function showTodoReminderSheet(id: string): void {
 
 // Nach einem Long-Press feuert noch ein Klick (Abhaken). Dieses Flag lässt den
 // complete-todo-Handler diesen einen Klick überspringen.
-let suppressNextTodoTap = false;
+let suppressNextListTap = false;
 
-function setupTodoLongPress(): void {
-  if (state.activeTab !== "todo") return;
-  app.querySelectorAll<HTMLElement>(".list-item[data-action='complete-todo']").forEach((row) => {
+// Lange drücken = Text bearbeiten (To-Dos und Einkaufsliste).
+function setupListLongPress(): void {
+  const rows: Record<string, { sel: string; edit: (id: string) => void }> = {
+    todo: { sel: ".list-item[data-action='complete-todo']", edit: showTodoEditSheet },
+    einkauf: { sel: ".list-item[data-action='toggle-item']", edit: showShoppingEditSheet },
+  };
+  const cfg = rows[state.activeTab];
+  if (!cfg) return;
+  app.querySelectorAll<HTMLElement>(cfg.sel).forEach((row) => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let sx = 0, sy = 0;
     const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
     row.addEventListener("pointerdown", (e) => {
+      suppressNextListTap = false;
       if ((e.target as HTMLElement).closest("[data-action='todo-reminder']")) return;
       sx = e.clientX; sy = e.clientY;
       timer = setTimeout(() => {
         timer = null;
-        suppressNextTodoTap = true;
+        suppressNextListTap = true;
         navigator.vibrate?.(40);
         const id = row.dataset.id;
-        if (id) showTodoEditSheet(id);
+        if (id) cfg.edit(id);
       }, 500);
     }, { passive: true });
     row.addEventListener("pointermove", (e) => {
@@ -2735,17 +2743,47 @@ function setupTodoLongPress(): void {
 function showTodoEditSheet(id: string): void {
   const item = state.todos.find((i) => i.id === id);
   if (!item) return;
+  showTextEditSheet("To-Do bearbeiten", item.title, (val) => {
+    // Erst beim Speichern nachschlagen: Der Abgleich kann die Liste ersetzen,
+    // während das Fenster offen ist.
+    const cur = state.todos.find((i) => i.id === id);
+    if (!cur) return false;
+    cur.title = val;
+    cur.category = categorizeTodoItem(val);
+    delete cur.aiCat;   // neuer Text → KI darf neu einordnen
+    saveTodoItems(state.todos);
+    return true;
+  });
+}
+
+function showShoppingEditSheet(id: string): void {
+  const item = state.shopping.find((i) => i.id === id);
+  if (!item) return;
+  showTextEditSheet("Artikel bearbeiten", item.name, (val) => {
+    const cur = state.shopping.find((i) => i.id === id);
+    if (!cur) return false;
+    cur.name = val;
+    cur.category = categorizeShoppingItem(val);
+    delete cur.aiCat;   // neuer Text → KI darf neu einordnen
+    saveShoppingItems(state.shopping);
+    return true;
+  });
+}
+
+// onSave liefert false, wenn es den Eintrag inzwischen nicht mehr gibt.
+function showTextEditSheet(title: string, value: string, onSave: (val: string) => boolean): void {
+  document.getElementById("text-edit-sheet")?.remove();
   const iStyle = "width:100%;background:rgba(120,120,128,0.18);border:none;border-radius:10px;padding:12px;font-size:16px;color:#EBEBF5;outline:none;box-sizing:border-box;";
-  const html = `<div id="todo-edit-sheet" class="sheet-backdrop">
+  const html = `<div id="text-edit-sheet" class="sheet-backdrop">
     <div class="bottom-sheet" data-stop-propagation>
       <div class="bottom-sheet__handle"></div>
-      <button class="bottom-sheet__close" id="todo-edit-close">&times;</button>
-      <p class="bottom-sheet__title">✏️ To-Do bearbeiten</p>
+      <button class="bottom-sheet__close" id="text-edit-close">&times;</button>
+      <p class="bottom-sheet__title">✏️ ${title}</p>
       <div style="padding:4px 20px 8px;">
-        <input id="todo-edit-input" type="text" value="${escHtml(item.title)}" style="${iStyle}" autocomplete="off" enterkeyhint="done" />
+        <input id="text-edit-input" type="text" value="${escHtml(value)}" style="${iStyle}" autocomplete="off" enterkeyhint="done" />
       </div>
       <div style="padding:10px 20px 4px;">
-        <button class="ics-import-confirm" id="todo-edit-save" style="width:100%;">Speichern</button>
+        <button class="ics-import-confirm" id="text-edit-save" style="width:100%;">Speichern</button>
       </div>
     </div>
   </div>`;
@@ -2753,21 +2791,25 @@ function showTodoEditSheet(id: string): void {
   wrapper.innerHTML = html;
   const sheet = wrapper.firstElementChild as HTMLElement;
   document.body.appendChild(sheet);
-  const input = sheet.querySelector("#todo-edit-input") as HTMLInputElement;
+  const input = sheet.querySelector("#text-edit-input") as HTMLInputElement;
 
   const save = () => {
     const val = input.value.trim();
     if (!val) { input.focus(); return; }
-    item.title = val;
-    item.category = categorizeTodoItem(val);
-    saveTodoItems(state.todos);
+    // Unverändert → nur schließen (kein neuer Zeitstempel für den Abgleich).
+    const saved = val === value || onSave(val);
     sheet.remove();
     render();
+    if (!saved) showTransientBanner("Eintrag wurde inzwischen auf einem anderen Gerät gelöscht", true);
   };
-  sheet.addEventListener("click", (e) => { if ((e.target as HTMLElement) === sheet) sheet.remove(); });
+  // Nur schließen, wenn der Tipp auf dem Hintergrund BEGANN — der Klick vom
+  // Loslassen nach dem Long-Press landet sonst hier und schließt sofort wieder.
+  let downOnBackdrop = false;
+  sheet.addEventListener("pointerdown", (e) => { downOnBackdrop = e.target === sheet; });
+  sheet.addEventListener("click", (e) => { if (downOnBackdrop && e.target === sheet) sheet.remove(); });
   sheet.querySelector<HTMLElement>("[data-stop-propagation]")!.addEventListener("click", (e) => e.stopPropagation());
-  sheet.querySelector<HTMLElement>("#todo-edit-close")!.addEventListener("click", () => sheet.remove());
-  sheet.querySelector<HTMLElement>("#todo-edit-save")!.addEventListener("click", save);
+  sheet.querySelector<HTMLElement>("#text-edit-close")!.addEventListener("click", () => sheet.remove());
+  sheet.querySelector<HTMLElement>("#text-edit-save")!.addEventListener("click", save);
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
   setTimeout(() => { input.focus(); input.select(); }, 50);
 }
@@ -4195,7 +4237,9 @@ function buildDemoWeek(weekStart: Date): CalendarEvent[] {
 // Safe to run every startup — categories are always auto-assigned, never manually set.
 (function migrateCategorization() {
   const shopping = loadShoppingItems();
-  const recatShopping = shopping.map((i) => ({ ...i, category: categorizeShoppingItem(i.name) }));
+  // Per KI gesetzte Kategorien (aiCat) bleiben, außer die KI wusste es nicht.
+  const recatShopping = shopping.map((i) =>
+    i.aiCat && i.category !== "sonstiges" ? i : { ...i, category: categorizeShoppingItem(i.name) });
   if (recatShopping.some((i, idx) => i.category !== shopping[idx].category)) {
     saveShoppingItems(recatShopping);
     state.shopping = recatShopping;

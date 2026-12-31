@@ -708,15 +708,15 @@ def _ha_set_state(entity_id, state, attributes):
         return resp.status in (200, 201)
 
 
-def _claude_categorize(titles, cats):
+def _claude_categorize(titles, cats, noun="Aufgabe"):
     if not ANTHROPIC_API_KEY or not titles:
         return {}
     catlist = "\n".join(f"- {k}: {v}" for k, v in cats.items())
     prompt = (
-        "Ordne jede Aufgabe genau EINER Kategorie zu. Antworte AUSSCHLIESSLICH als "
-        "JSON-Objekt {\"Aufgabentext\": \"kategorie_schluessel\"}, ohne weiteren Text.\n\n"
+        f"Ordne jeden Eintrag ({noun}) genau EINER Kategorie zu. Antworte AUSSCHLIESSLICH als "
+        "JSON-Objekt {\"Eintrag wortgleich\": \"kategorie_schluessel\"}, ohne weiteren Text.\n\n"
         f"Kategorien (Schlüssel: Beschreibung):\n{catlist}\n\n"
-        "Aufgaben:\n" + "\n".join(f"- {t}" for t in titles)
+        "Einträge:\n" + "\n".join(f"- {t}" for t in titles)
     )
     payload = json.dumps({
         "model": "claude-haiku-4-5-20251001",
@@ -884,23 +884,46 @@ def parse_iso_aware(value):
         return None
 
 
+SHOPPING_CATS = {
+    "obst": "Frisches Obst, Gemüse, Kräuter, Salat",
+    "milch": "Milchprodukte, Käse, Eier, gekühlte Ware",
+    "fleisch": "Fleisch, Wurst, Fisch, Meeresfrüchte",
+    "backwaren": "Brot, Gebäck, Mehl, Nudeln, Reis, Müsli, Hülsenfrüchte",
+    "tiefkuehl": "Tiefkühlware, Eis",
+    "konserven": "Konserven, Saucen, Gewürze, Öl, Süßes, Snacks, haltbare Vorräte",
+    "getraenke": "Getränke, Kaffee, Tee",
+    "haushalt": "Putzmittel, Hygiene, Körperpflege, Baby, Tier, Schreibwaren, Haushaltsartikel",
+    "sonstiges": "Passt in keine der anderen Kategorien",
+}
+
+
 def ai_categorize_todos():
+    _ai_categorize_list("sensor.familienkalender_todos", "title", TODO_CATS, "Aufgabe")
+
+
+def ai_categorize_shopping():
+    _ai_categorize_list("sensor.familienkalender_shopping", "name", SHOPPING_CATS,
+                        "Artikel einer Einkaufsliste, auch englisch/spanisch")
+
+
+def _ai_categorize_list(entity, field, cats, noun):
+    """Ordnet Einträge aus „sonstiges" einmalig per Claude ein (aiCat=true)."""
     if not ANTHROPIC_API_KEY:
         return
-    st = ha_state("sensor.familienkalender_todos")
+    st = ha_state(entity)
     items = (st.get("attributes") or {}).get("items") if st else None
     if not isinstance(items, list):
         return
     pending = [it for it in items
-               if isinstance(it, dict) and it.get("title")
+               if isinstance(it, dict) and it.get(field)
                and it.get("category") == "sonstiges" and not it.get("aiCat")]
     if not pending:
         return
-    mapping = _claude_categorize([it["title"] for it in pending], TODO_CATS)
+    mapping = _claude_categorize([it[field] for it in pending], cats, noun)
     if not mapping:
         return
     # Frisch einlesen, um parallele App-Änderungen nicht zu überschreiben.
-    st2 = ha_state("sensor.familienkalender_todos")
+    st2 = ha_state(entity)
     items2 = (st2.get("attributes") or {}).get("items") if st2 else items
     if not isinstance(items2, list):
         items2 = items
@@ -911,15 +934,15 @@ def ai_categorize_todos():
         if not target or target.get("category") != "sonstiges":
             continue
         target["aiCat"] = True                       # nicht erneut anfragen
-        key = mapping.get(it["title"])
-        if key in TODO_CATS and key != "sonstiges":
+        key = mapping.get(it[field])
+        if key in cats and key != "sonstiges":
             target["category"] = key
             changed += 1
     ts = int(datetime.now().timestamp() * 1000)
     try:
-        _ha_set_state("sensor.familienkalender_todos", len(items2), {"items": items2, "ts": ts})
+        _ha_set_state(entity, len(items2), {"items": items2, "ts": ts})
         if changed:
-            print(f"  KI-Kategorisierung: {changed} To-Do(s) einsortiert.")
+            print(f"  KI-Kategorisierung: {changed} Eintrag/Einträge einsortiert ({noun.split()[0]}).")
     except Exception as exc:
         print(f"  KI-Kategorisierung Schreiben fehlgeschlagen: {exc}", file=sys.stderr)
 
@@ -1640,6 +1663,10 @@ def main():
         ai_categorize_todos()
     except Exception as exc:
         print(f"  ai_categorize_todos Fehler: {exc}", file=sys.stderr)
+    try:
+        ai_categorize_shopping()
+    except Exception as exc:
+        print(f"  ai_categorize_shopping Fehler: {exc}", file=sys.stderr)
     # Einmalig: falsch importierte Reisezeiten (Flüge etc.) korrigieren.
     try:
         fix_imported_timezones()

@@ -31,4 +31,4 @@ Diagnose: `python3 /config/scripts/diag.py \| tail -20` ([5] Geburtstage).
 `reminder_sent.json` (gesendet-Keys, >2 Tage gelöscht), `notif_config_cache.json` (Format `{memberServices, ts}`), `entities_backup.json`, `birthday_done_backup.json`, `notify_override.json`, `hidden_uids_pending.json`, `hidden_uids_done.json` (max. 2000), `birthday_data.json`, `deleted_birthdays.json`, `todo_data.json`, `shopping_data.json`.
 
 ## KI-Kategorisierung (#83)
-To-Dos in „sonstiges" ohne `aiCat` → Claude `claude-haiku-4-5-20251001` → Kategorie, setzt `aiCat=true` (App überschreibt dann nicht).
+To-Dos und Einkaufsartikel (#112) in „sonstiges" ohne `aiCat` → Claude `claude-haiku-4-5-20251001` → Kategorie, setzt `aiCat=true` (App überschreibt dann nicht).

@@ -19,7 +19,8 @@
 - „sonstiges" → KI-Kategorisierung im Poller (→ poller.md).
 
 ## Einkauf (`src/views/shopping.ts`)
-- Kategorien: obst, milch, fleisch, backwaren, tiefkuehl, konserven, getraenke, haushalt, sonstiges. Englische -ies-Plurale explizit.
+- Kategorien: obst, milch, fleisch, backwaren, tiefkuehl, konserven, getraenke, haushalt, sonstiges. Englische -ies-Plurale explizit. Unbekanntes („sonstiges") ordnet der Poller per KI ein (`aiCat`, #112).
+- Lange drücken = Text bearbeiten (#112), Kategorie wird neu bestimmt; gemeinsames Fenster `showTextEditSheet` mit To-Dos.
 
 ## Listen-Sync (Todos + Einkauf, #78)
 - Ganze Liste mit einem Zeitstempel, neuer gewinnt; leere Liste ist gültig. Sync bei Start, nach 5 s, alle 60 s, bei Rückkehr.
