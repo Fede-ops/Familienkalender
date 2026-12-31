@@ -32,6 +32,7 @@ export const SHOPPING_CATEGORIES = [
       "blattsalat", "rucola", "chicorée", "endivie", "grünkohl", "staudensellerie",
       // Österreichische Begriffe
       "marille", "marillen", "zwetschke", "zwetschken", "ribisel", "ribisel",
+      "jalapeño", "jalapeno", "habanero", "chili", "chilli", "pfefferoni", "peperoni",
       "paradeiser", "paradeisern", "fisolen", "karfiol", "erdäpfel", "erdapfel",
       "kukuruz", "vogerlsalat", "vogerl", "kren",
       "weintrauben", "trauben", "beeren",
@@ -301,6 +302,7 @@ export const SHOPPING_CATEGORIES = [
       "öl", "speiseöl",
       "tomatensoße", "passata", "tomatenmark", "geschälte tomaten", "dosentomaten",
       "ketchup", "senf", "mayonnaise", "mayo", "soße", "sauce", "bratensauce",
+      "salsa", "salsita", "chilipulver", "chiliflocken",
       "sojasauce", "worcester", "tabasco", "sriracha", "chilisauce", "currysauce",
       "hollandaise", "béchamel", "pesto", "tapenade",
       "olivenöl", "rapsöl", "sonnenblumenöl", "kokosöl", "sesamöl", "walnussöl",
@@ -521,6 +523,8 @@ export const SHOPPING_CATEGORIES = [
       "mascara", "wimperntusche", "eyeliner", "kajal", "lidschatten",
       "concealer", "foundation", "puder", "rouge", "blush", "highlighter",
       "nagellack", "nagelentferner", "nagelfeile",
+      "nagelzwicker", "nagelknipser", "nagelschere", "nagelclip", "pinzette",
+      "nail clipper", "tweezers", "cortauñas", "pinzas",
       "haargel", "haarwachs", "haarspray", "haarmousse", "haarpflegemittel",
       "kontaktlinsen", "kontaktlinsenflüssigkeit", "pflegelösung linsen",
       // Tiernahrung
@@ -656,7 +660,8 @@ const CATEGORIZATION_PRIORITY = [
 ] as const;
 
 export function categorizeShoppingItem(name: string): string {
-  const lower = name.toLowerCase().trim();
+  // NFC: „ñ“/„ü“ können je nach Tastatur aus zwei Zeichen bestehen.
+  const lower = name.normalize("NFC").toLowerCase().trim();
   // Split on whitespace and common separators for word-level matching
   const tokens = lower.split(/[\s\-\/,;]+/).filter(Boolean);
 
